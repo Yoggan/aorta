@@ -22,7 +22,7 @@ runs:
         cd "$RUNNER_TEMP/blood-$VERSION"
         from=https://github.com/anomalyco/blood/releases/download/v$VERSION
         curl -fsSL --retry 3 -O "$from/$file" -O "$from/SHA256SUMS.txt"
-        grep -E "^[0-9a-f]{64} [ *]$file"$'\r?$' SHA256SUMS.txt | tr -d '\r' | shasum -a 256 -c -
+        grep -E "^[0-9a-f]{64} [ *]$file"$'\r?$' SHA256SUMS.txt | tr -d '\r' | $(command -v sha256sum || echo shasum -a 256) -c -
         case $file in
           *.zip) unzip -q "$file"; bin=$(cygpath -w "$PWD/bin") ;;
           *) tar -xzf "$file"; bin=$PWD ;;

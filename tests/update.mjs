@@ -43,7 +43,8 @@ async function pack(version, bytes) {
   fs.symlinkSync('/Applications', path.join(folder, 'Applications'))
   const image = path.join(temp, `${version}.dmg`)
   await run('hdiutil', ['create', '-quiet', '-volname', 'Demo', '-srcfolder', folder, '-format', 'UDZO', image])
-  return { app, image: fs.readFileSync(image) }
+  // Signing changed the program.
+  return { app, signed: fs.readFileSync(path.join(app, 'Contents/MacOS/demo')), image: fs.readFileSync(image) }
 }
 
 // Each case has its own release, under its own path, so that they can run at the same time.
@@ -73,7 +74,7 @@ try {
   const cases = {}
 
   // Adds every case for one kind of app: a single program, or a .app that comes in a .dmg.
-  function addCases(kind, { target, inside, file, asset, place }) {
+  function addCases(kind, { target, inside, before, after, file, asset, place }) {
     const whole = { [file]: asset, 'SHA256SUMS.txt': sums(asset, file) }
 
     // Puts version 0.1.0 in a new folder, with a release for it to find.
@@ -197,6 +198,8 @@ try {
   addCases('program', {
     target: program,
     inside: '',
+    before,
+    after,
     file: `demo-v0.2.0-${system}`,
     asset: after,
     place: (folder) => fs.writeFileSync(path.join(folder, program), before, { mode: 0o755 }),
@@ -206,6 +209,8 @@ try {
     addCases('.app', {
       target: 'Demo.app',
       inside: 'Contents/MacOS/demo',
+      before: old.signed,
+      after: next.signed,
       file: `demo-v0.2.0-${system}.dmg`,
       asset: next.image,
       place: (folder) => fs.cpSync(old.app, path.join(folder, 'Demo.app'), { recursive: true }),

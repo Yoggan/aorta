@@ -12,7 +12,7 @@ It works for apps in a public repository, on:
 | System | What your app is |
 |---|---|
 | Windows x64 | A single `.exe` |
-| Linux x64 and arm64 | A single program |
+| Linux x64 and arm64 | A single program. Built as below, it needs glibc 2.34 or newer: Ubuntu 22.04, Debian 12 |
 | macOS on Apple Silicon | A `.app`, released in a `.dmg`, or a single program |
 
 ## Update from your app
