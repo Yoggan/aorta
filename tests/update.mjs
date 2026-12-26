@@ -11,7 +11,8 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const root = path.resolve(import.meta.dirname, '..')
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'aorta-'))
+// Blood refuses the ~ of a short Windows path, such as RUNNER~1, in a file:// address.
+const temp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'aorta-'))
 const system = { win32: 'windows-x64.exe', linux: `linux-${process.arch}`, darwin: `macos-${process.arch}` }[process.platform]
 const windows = process.platform === 'win32'
 const program = windows ? 'demo.exe' : 'demo'
