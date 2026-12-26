@@ -1,0 +1,21 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: x86-64
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./setup-blood
+        with:
+          version: 0.0.23
+      - run: blood check
+      - run: blood test
+      - run: node tests/update.mjs

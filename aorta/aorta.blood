@@ -1,0 +1,185 @@
+/// Updates the running program from its GitHub releases: `check`, `download`, `install`, `restart`.
+/// `check` and `download` wait for the network, so keep them off a UI thread.
+namespace aorta
+
+pub struct App {
+    /// "owner/name" on GitHub
+    pub repo: str
+    /// What release files start with, as in name-v1.2.3-windows-x64.exe
+    pub name: str
+    /// The running version, such as "1.2.3"
+    pub version: str
+    /// Only tests change this.
+    pub origin: str = "https://github.com"
+}
+
+/// A stable release newer than the running program.
+pub struct Release {
+    pub version: str
+    pub page: str
+    priv url: str
+    priv sha256: str
+}
+
+@derive(Show)
+pub enum Error {
+    /// Aorta can't update programs on this system yet.
+    Unsupported
+    BadVersion { text: str }
+    Network { detail: str }
+    /// The release has no file for this system, or SHA256SUMS.txt doesn't list it.
+    NoBuild { file: str }
+    /// The program's folder can't be written to, as in Program Files.
+    NotWritable { path: str }
+    BadChecksum
+    /// Nothing changed: the running version is still in place.
+    NotInstalled
+    /// The program is missing from `path`, and its previous version is at `path`.old.
+    NotRestored { path: str }
+    NotRestarted
+}
+
+priv struct Version {
+    major: u64
+    minor: u64
+    patch: u64
+    pre: bool
+}
+
+priv fn parse(text: str) -> Version fails { Error } {
+    let bare = if text.starts_with("v") { text[1..].clone() } else { text.clone() }
+    let dash = bare.find("-") ?? bare.len()
+    let parts = bare[0..dash].clone().split(".")
+    if parts.len() != 3 { fail .BadVersion { text: text.clone() } }
+    let numbers: Vec<u64> = []
+    for part in parts {
+        numbers.push(try { std.num.parse_u64(part)? } catch { _ => fail .BadVersion { text: text.clone() } })
+    }
+    Version { major: numbers[0], minor: numbers[1], patch: numbers[2], pre: dash < bare.len() }
+}
+
+/// Whether the stable version `latest` comes after `running`. 1.2.3 comes after 1.2.3-dev.
+priv fn newer(latest: str, running: str) -> bool fails { Error } {
+    let a = parse(latest)?
+    let b = parse(running)?
+    if a.major != b.major { return a.major > b.major }
+    if a.minor != b.minor { return a.minor > b.minor }
+    if a.patch != b.patch { return a.patch > b.patch }
+    b.pre && !a.pre
+}
+
+/// The checksum of `file` in the output of sha256sum.
+priv fn checksum(sums: str, file: str) -> Option<str> {
+    for line in sums.lines() {
+        let text = line.trim()
+        if text.len() == 66 + file.len() && (text.ends_with("  $file") || text.ends_with(" *$file")) {
+            return .Some(std.text.ascii_lower_str(text[0..64].clone()))
+        }
+    }
+    .None
+}
+
+priv fn hex(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        let high = (b / 16).to_u64()
+        let low = (b % 16).to_u64()
+        out.push(digits[high..high + 1])
+        out.push(digits[low..low + 1])
+    }
+    out
+}
+
+/// Runs the system's own curl, for its TLS and proxy support, and returns what it prints.
+priv fn curl(args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    let command = std.sys.command("$root\\System32\\curl.exe")
+    // -q ignores the user's .curlrc. A stalled transfer ends after 30 seconds.
+    for arg in ["-q", "-fsS", "--proto-redir", "=https", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30"] {
+        std.sys.arg(mut command, arg)
+    }
+    for arg in args { std.sys.arg(mut command, arg) }
+    let output = try { std.sys.Process.run(command)? } catch {
+        std.sys.IoError { .. } => fail .Network { detail: "curl.exe could not start" }
+        std.sys.Nonzero { output } => fail .Network { detail: output.stderr.trim() }
+    }
+    output.stdout.trim()
+}
+
+priv fn self_path() -> str needs { std.sys.Process } fails { Error } {
+    try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => fail .Unsupported }
+}
+
+/// The newest stable release, if it's newer than the running version. Also deletes what the last update left behind.
+pub fn check(app: App) -> Option<Release> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
+    // shortcut: Windows x64 only; Linux needs the file made executable and macOS needs its .dmg opened.
+    if !(std.os.target() is .Windows) { fail .Unsupported }
+    let old = "${self_path()?}.old"
+    let _ = try std.sys.Fs.remove(old)
+
+    // Unlike GitHub's API, this redirect has no hourly limit. Without a stable release it leads to /releases.
+    let page = curl(["-o", "NUL", "-w", "%{redirect_url}", "${app.origin}/${app.repo}/releases/latest"])?
+    let at = page.find("/releases/tag/") ?? return .None
+    let tag = page[at + 14..].clone()
+    if !newer(tag, app.version)? { return .None }
+
+    let folder = "${app.origin}/${app.repo}/releases/download/$tag"
+    let file = "${app.name}-$tag-windows-x64.exe"
+    let sums = curl(["-L", "$folder/SHA256SUMS.txt"])?
+    let sha256 = checksum(sums, file) ?? fail .NoBuild { file }
+    let version = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+    .Some(Release { version, page, url: "$folder/$file", sha256 })
+}
+
+/// Downloads the release next to the running program and checks it. Returns the new file, for `install`.
+pub fn download(release: Release) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
+    let file = "${self_path()?}.new"
+    try { std.sys.Fs.write(file, [])? } catch { std.sys.IoError { .. } => fail .NotWritable { path: file } }
+    errdefer discard(file)
+    let _ = curl(["-L", "-o", file.clone(), release.url.clone()])?
+    let bytes = try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => fail .BadChecksum }
+    if hex(std.crypto.sha256(bytes)) != release.sha256 { fail .BadChecksum }
+    file
+}
+
+priv fn discard(file: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(file)
+}
+
+/// Puts the downloaded file in place of the running program, which keeps running until it exits.
+pub fn install(file: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    replace(self_path()?, file)?
+}
+
+/// Windows can't overwrite a running program, but it can rename one.
+priv fn replace(exe: str, file: str) needs { std.sys.Fs } fails { Error } {
+    let old = "$exe.old"
+    try { std.sys.Fs.rename(exe, old)? } catch { std.sys.IoError { .. } => fail .NotInstalled }
+    try { std.sys.Fs.rename(file, exe)? } catch {
+        std.sys.IoError { .. } => {
+            try { std.sys.Fs.rename(old, exe)? } catch { std.sys.IoError { .. } => fail .NotRestored { path: exe.clone() } }
+            fail .NotInstalled
+        }
+    }
+}
+
+/// Starts the installed version with the same arguments. Exit right after, so only one copy runs.
+pub fn restart() needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let command = std.sys.command(self_path()?)
+    for arg in std.os.args() { std.sys.arg(mut command, arg) }
+    command.stdout = .Null
+    command.stderr = .Null
+    let child = try {
+        std.sys.spawn_io(command, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true
+        })?
+    } catch { std.sys.IoError { .. } => fail .NotRestarted }
+    match std.sys.IoChild.detach(move child) {
+        std.Result.Ok { .. } => {}
+        std.Result.Err { error: std.sys.IoDetachError { child: left, .. } } => {
+            std.sys.IoChild.abort(move left)
+            fail .NotRestarted
+        }
+    }
+}

@@ -1,0 +1,40 @@
+namespace aorta
+
+test "only a later stable version is newer" {
+    assert newer("v0.10.0", "0.9.9")?
+    assert newer("v1.0.0", "0.9.9")?
+    assert newer("v0.2.1", "v0.2.0")?
+    assert newer("v0.2.0", "0.2.0-dev.1a2b3c4")?
+    assert !newer("v0.2.0", "0.2.0")?
+    assert !newer("v0.2.0", "0.10.0")?
+    assert !newer("v0.2.0-beta.1", "0.2.0")?
+    for bad in ["", "v", "nightly", "1.2", "1.2.3.4", "1.x.3", "1.-2.3"] {
+        assert (try parse(bad)).is_err()
+    }
+}
+
+test "a checksum is found by the whole file name" {
+    let a = "AA00000000000000000000000000000000000000000000000000000000000000"
+    let b = "bb00000000000000000000000000000000000000000000000000000000000000"
+    let sums = "$a  my-app.exe\r\n$b *app.exe\n"
+    assert checksum(sums, "my-app.exe") == .Some(std.text.ascii_lower_str(a))
+    assert checksum(sums, "app.exe") == .Some(b)
+    assert checksum(sums, "pp.exe") is .None
+    assert checksum("app.exe\n", "app.exe") is .None
+}
+
+test "digests are written as sha256sum writes them" {
+    assert hex(std.crypto.sha256(b"abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "a failed replacement puts the program back" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/app.exe", "old")?
+        assert (try replace("/app.exe", "/missing.new")).is_err()
+        assert std.sys.Fs.read_text("/app.exe")? == "old"
+        std.sys.write_text("/app.exe.new", "new")?
+        replace("/app.exe", "/app.exe.new")?
+        assert std.sys.Fs.read_text("/app.exe")? == "new"
+        assert std.sys.Fs.read_text("/app.exe.old")? == "old"
+    }
+}

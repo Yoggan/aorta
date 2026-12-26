@@ -1,0 +1,60 @@
+# Publishes an app's build for Aorta to find. A v1.2.3 tag makes a release; anything else replaces the nightly prerelease.
+# The calling workflow uploads its program first, as the only file of an artifact named windows-x64.
+name: Publish
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: The name given to aorta.App
+        type: string
+        required: true
+      version-file:
+        description: The file with the version given to aorta.App, in quotes
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aorta-publish-${{ github.ref }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          path: build
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NAME: ${{ inputs.name }}
+          VERSION_FILE: ${{ inputs.version-file }}
+        run: |
+          stable='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=$GITHUB_REF_NAME
+            [[ $tag =~ $stable ]] || { echo "::error::$tag is not a version such as v1.2.3"; exit 1; }
+            # An app that reports an older version than its release would update again and again.
+            grep -qF "\"${tag#v}\"" "$VERSION_FILE" || { echo "::error::$VERSION_FILE does not have version \"${tag#v}\""; exit 1; }
+          else
+            tag=nightly
+          fi
+
+          shopt -s nullglob
+          files=(build/windows-x64/*)
+          [ ${#files[@]} -eq 1 ] || { echo "::error::Expected one file in the windows-x64 artifact, found ${#files[@]}"; exit 1; }
+          mkdir dist
+          mv "${files[0]}" "dist/$NAME-$tag-windows-x64.exe"
+          (cd dist && sha256sum -- * > SHA256SUMS.txt)
+
+          if [ "$tag" = nightly ]; then
+            if gh release view nightly > /dev/null 2>&1; then gh release delete nightly --yes --cleanup-tag; fi
+            gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" --title Nightly --notes "Built from $GITHUB_SHA."
+          else
+            case $tag in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+            gh release create "$tag" dist/* --verify-tag --generate-notes "$kind"
+          fi
