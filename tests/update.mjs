@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -15,13 +16,27 @@ const system = { win32: 'windows-x64.exe', linux: `linux-${process.arch}`, darwi
 const windows = process.platform === 'win32'
 const program = windows ? 'demo.exe' : 'demo'
 
+// Blood is stricter with a library fetched from Git, which is how apps get Aorta, than with one in the same workspace.
+const library = path.join(temp, 'library')
+fs.cpSync(path.join(root, 'aorta'), path.join(library, 'aorta'), { recursive: true })
+const git = async (...args) => (await run('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: library })).stdout.trim()
+await git('init', '-q')
+await git('add', '.')
+await git('commit', '-q', '-m', 'test')
+const dependency = `name: "aorta", source: .Git { url: "${pathToFileURL(library)}", rev: "${await git('rev-parse', 'HEAD')}", path: "aorta" }`
+
 async function build(version) {
   const source = path.join(temp, version)
-  for (const part of ['workspace.blood', 'aorta', 'demo']) fs.cpSync(path.join(root, part), path.join(source, part), { recursive: true })
-  const main = path.join(source, 'demo/main.blood')
+  fs.cpSync(path.join(root, 'demo'), source, { recursive: true })
+  const manifest = path.join(source, 'package.blood')
+  const wanted = fs.readFileSync(manifest, 'utf8')
+  assert.match(wanted, /name: "aorta"/)
+  fs.writeFileSync(manifest, wanted.replace('name: "aorta"', dependency))
+  const main = path.join(source, 'main.blood')
   const text = fs.readFileSync(main, 'utf8')
   assert.match(text, /VERSION: str = "[^"]*"/)
   fs.writeFileSync(main, text.replace(/VERSION: str = "[^"]*"/, `VERSION: str = "${version}"`))
+  await run('blood', ['pkg', 'lock'], { cwd: source })
   await run('blood', ['build', 'demo.main', '-o', 'built.exe'], { cwd: source })
   return fs.readFileSync(path.join(source, 'built.exe'))
 }

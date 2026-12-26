@@ -147,17 +147,22 @@ priv fn installed(exe: str) -> str {
     if std.os.target() is .MacOs { bundle(exe) ?? exe.clone() } else { exe.clone() }
 }
 
-/// The end of the name of the release file for this system and the program `exe`.
-priv fn platform(exe: str) -> str fails { Error } {
-    let cpu = match std.os.host_arch_raw() {
+/// This system's processor, as release files name it. Not for Windows, where Blood can't tell.
+priv fn cpu() -> str needs { std.sys.Env } fails { Error } {
+    // Blood refuses std.os.host_arch_raw in packages that apps fetch from Git.
+    match std.os.host_arch() {
         .Some(.X86_64) => "x64"
         .Some(.Aarch64) => "arm64"
         .None => fail .Unsupported
     }
+}
+
+/// The end of the name of the release file for this system and the program `exe`.
+priv fn platform(exe: str) -> str needs { std.sys.Env } fails { Error } {
     match std.os.target() {
         .Windows => "windows-x64.exe" // which Windows on ARM can run too
-        .Linux => "linux-$cpu"
-        .MacOs => if bundle(exe) is .Some(_) { "macos-$cpu.dmg" } else { "macos-$cpu" }
+        .Linux => "linux-${cpu()?}"
+        .MacOs => if bundle(exe) is .Some(_) { "macos-${cpu()?}.dmg" } else { "macos-${cpu()?}" }
         .Wasm => fail .Unsupported
     }
 }

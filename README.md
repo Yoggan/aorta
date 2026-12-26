@@ -18,7 +18,7 @@ It works for apps in a public repository, on:
 ## Update from your app
 
 ```sh
-blood pkg add github:Yoggan/aorta --tag v0.2.0 --path aorta --caps Env,Fs,Process
+blood pkg add github:Yoggan/aorta --tag v0.2.1 --path aorta --caps Env,Fs,Process
 ```
 
 ```blood

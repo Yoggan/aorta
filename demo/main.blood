@@ -1,7 +1,7 @@
 /// The smallest app that updates itself: `demo` prints its version, `demo --update` updates and restarts it.
 namespace demo
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.2.1"
 
 priv fn update() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { aorta.Error } {
     let app = aorta.App {
