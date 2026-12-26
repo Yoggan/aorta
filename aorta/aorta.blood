@@ -5,7 +5,7 @@ namespace aorta
 pub struct App {
     /// "owner/name" on GitHub
     pub repo: str
-    /// What release files start with, as in name-v1.2.3-windows-x64.exe
+    /// What release files start with, as in name-v1.2.3-linux-x64
     pub name: str
     /// The running version, such as "1.2.3"
     pub version: str
@@ -32,9 +32,11 @@ pub enum Error {
     /// The program's folder can't be written to, as in Program Files.
     NotWritable { path: str }
     BadChecksum
+    /// The release's .dmg can't be opened, or this app isn't in it.
+    BadImage { detail: str }
     /// Nothing changed: the running version is still in place.
     NotInstalled
-    /// The program is missing from `path`, and its previous version is at `path`.old.
+    /// Windows only: the program is missing from `path`, and its previous version is at `path`.old.
     NotRestored { path: str }
     NotRestarted
 }
@@ -94,15 +96,22 @@ priv fn hex(bytes: [u8]) -> str {
 
 /// Runs the system's own curl, for its TLS and proxy support, and returns what it prints.
 priv fn curl(args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { Error } {
-    let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
-    let command = std.sys.command("$root\\System32\\curl.exe")
+    let program = match std.os.target() {
+        .Windows => {
+            let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+            "$root\\System32\\curl.exe"
+        }
+        .MacOs => "/usr/bin/curl"
+        _ => "curl"
+    }
+    let command = std.sys.command(program)
     // -q ignores the user's .curlrc. A stalled transfer ends after 30 seconds.
     for arg in ["-q", "-fsS", "--proto-redir", "=https", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30"] {
         std.sys.arg(mut command, arg)
     }
     for arg in args { std.sys.arg(mut command, arg) }
     let output = try { std.sys.Process.run(command)? } catch {
-        std.sys.IoError { .. } => fail .Network { detail: "curl.exe could not start" }
+        std.sys.IoError { .. } => fail .Network { detail: "curl could not start" }
         std.sys.Nonzero { output } => fail .Network { detail: output.stderr.trim() }
     }
     output.stdout.trim()
@@ -110,18 +119,55 @@ priv fn curl(args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { 
 
 /// Where `url` leads, or "" if it doesn't redirect.
 priv fn redirect(url: str) -> str needs { std.sys.Env, std.sys.Process } fails { Error } {
-    curl(["-o", "NUL", "-w", "%{redirect_url}", url.clone()])?
+    let nowhere = if std.os.target() is .Windows { "NUL" } else { "/dev/null" }
+    curl(["-o", nowhere, "-w", "%{redirect_url}", url.clone()])?
 }
 
-priv fn self_path() -> str needs { std.sys.Process } fails { Error } {
-    try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => fail .Unsupported }
+/// Where the running program was started from, even if an update has replaced it since.
+priv fn self_path() -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let path = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => fail .Unsupported }
+    // Linux adds this to the path of a running program once its file is replaced.
+    let mark = " (deleted)"
+    if std.os.target() is .Linux && path.ends_with(mark) && !(try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }) {
+        return path[0..path.len() - mark.len()].clone()
+    }
+    path
+}
+
+/// The .app that holds the program `exe`, if one does.
+priv fn bundle(exe: str) -> Option<str> {
+    let at = exe.rfind("/") ?? return .None
+    let folder = exe[0..at].clone()
+    if !folder.ends_with(".app/Contents/MacOS") { return .None }
+    .Some(folder[0..folder.len() - "/Contents/MacOS".len()].clone())
+}
+
+/// What an update replaces: the program, or on macOS the whole .app around it.
+priv fn installed(exe: str) -> str {
+    if std.os.target() is .MacOs { bundle(exe) ?? exe.clone() } else { exe.clone() }
+}
+
+/// The end of the name of the release file for this system and the program `exe`.
+priv fn platform(exe: str) -> str fails { Error } {
+    let cpu = match std.os.host_arch_raw() {
+        .Some(.X86_64) => "x64"
+        .Some(.Aarch64) => "arm64"
+        .None => fail .Unsupported
+    }
+    match std.os.target() {
+        .Windows => "windows-x64.exe" // which Windows on ARM can run too
+        .Linux => "linux-$cpu"
+        .MacOs => if bundle(exe) is .Some(_) { "macos-$cpu.dmg" } else { "macos-$cpu" }
+        .Wasm => fail .Unsupported
+    }
 }
 
 /// The newest stable release, if it's newer than the running version. Also deletes what the last update left behind.
 pub fn check(app: App) -> Option<Release> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
-    // shortcut: Windows x64 only; Linux needs the file made executable and macOS needs its .dmg opened.
-    if !(std.os.target() is .Windows) { fail .Unsupported }
-    clean(self_path()?)
+    let exe = self_path()?
+    let system = platform(exe)?
+    if std.os.target() is .Windows { discard("$exe.old") }
+    clean(installed(exe))
 
     // Unlike GitHub's API, this redirect has no hourly limit. Without a stable release it leads to /releases.
     let page = redirect("${app.origin}/${app.repo}/releases/latest")?
@@ -132,54 +178,109 @@ pub fn check(app: App) -> Option<Release> needs { std.sys.Env, std.sys.Fs, std.s
     if !newer(tag, app.version)? { return .None }
 
     let folder = "${page[0..at]}/releases/download/$tag"
-    let file = "${app.name}-$tag-windows-x64.exe"
+    let file = "${app.name}-$tag-$system"
     let sums = curl(["-L", "$folder/SHA256SUMS.txt"])?
     let sha256 = checksum(sums, file) ?? fail .NoBuild { file }
     let version = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
     .Some(Release { version, page, url: "$folder/$file", sha256 })
 }
 
-/// Downloads the release next to the running program and checks it. Returns the new file, for `install`.
+/// Downloads the release next to the running program and checks it. Returns the new version's path, for `install`.
 pub fn download(release: Release) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
-    // Each process has its own file, since several copies of the program can update at once.
-    let file = "${self_path()?}.${std.sys.Process.pid()}.new"
-    try { std.sys.Fs.write(file, [])? } catch { std.sys.IoError { .. } => fail .NotWritable { path: file } }
+    let exe = self_path()?
+    // Each process has its own files, since several copies of the program can update at once.
+    let start = "${installed(exe)}.${std.sys.Process.pid()}"
+    let new = "$start.new"
+    if !release.url.ends_with(".dmg") {
+        fetch(release, new, exe)?
+        return new
+    }
+    let image = "$start.dmg"
+    defer discard(image)
+    fetch(release, image, exe)?
+    unpack(start, std.path.file_name(exe) ?? "")?
+    new
+}
+
+/// Downloads the release to `file`, which gets the permissions of `exe`, and checks it.
+priv fn fetch(release: Release, file: str, exe: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
+    try {
+        let mode = std.sys.Fs.stat(exe)?.mode
+        let open = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .Truncate, mode.to_u32() & 0o777)?
+        std.sys.Fs.close(move open)?
+    } catch { std.sys.IoError { .. } => fail .NotWritable { path: file.clone() } }
     errdefer discard(file)
     let _ = curl(["-L", "-o", file.clone(), release.url.clone()])?
     let bytes = try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => fail .BadChecksum }
     if hex(std.crypto.sha256(bytes)) != release.sha256 { fail .BadChecksum }
-    file
 }
 
-/// Deletes `file` if it can. It may be missing or still in use, and then the next `check` tries again.
-priv fn discard(file: str) needs { std.sys.Fs } {
-    let _ = try std.sys.Fs.remove(file)
-}
-
-/// Deletes the version `exe` replaced, and the downloads of processes that ended before installing them.
-priv fn clean(exe: str) needs { std.sys.Fs, std.sys.Process } {
-    discard("$exe.old")
-    // std.path expects / everywhere unless it's told which system this is.
-    let system = std.path.host_flavor()
-    let folder = std.path.parent_in(system, exe) ?? return
-    let name = std.path.file_name_in(system, exe) ?? return
-    let start = "$name."
-    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return }
+/// Copies the app that contains `program` from the disk image `start`.dmg to `start`.new.
+priv fn unpack(start: str, program: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let mount = "$start.mount"
+    let new = "$start.new"
+    try { std.sys.Fs.make_dir_all(mount)? } catch { std.sys.IoError { .. } => fail .NotWritable { path: mount.clone() } }
+    defer discard(mount)
+    tool("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-noautoopen", "-readonly", "-mountpoint", mount.clone(), "$start.dmg"])?
+    defer { let _ = try tool("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount.clone()]) }
+    let entries = try { std.sys.Fs.list(mount)? } catch { e => fail .BadImage { detail: "$e" } }
     for entry in entries {
-        if !entry.name.starts_with(start) || !entry.name.ends_with(".new") { continue }
-        if entry.name.len() < start.len() + 5 { continue }
-        let digits = entry.name[start.len()..entry.name.len() - 4].clone()
-        let pid = try { std.num.parse_u64(digits)? } catch {
-            std.Malformed { .. } | std.Overflow { .. } => continue
-        }
-        let ended = try { std.sys.Process.kill(pid, 0)?; false } catch { e => e.code == std.os.ESRCH }
-        if ended { discard("$exe.$digits.new") }
+        let app = "$mount/${entry.name}"
+        if !entry.name.ends_with(".app") { continue }
+        if !(try { std.sys.Fs.exists("$app/Contents/MacOS/$program")? } catch { std.sys.IoError { .. } => false }) { continue }
+        errdefer discard(new)
+        tool("/usr/bin/ditto", [app, new.clone()])?
+        return
+    }
+    fail .BadImage { detail: "no app with Contents/MacOS/$program" }
+}
+
+/// Runs a macOS tool that opens or copies a disk image.
+priv fn tool(program: str, args: [str]) needs { std.sys.Process } fails { Error } {
+    let command = std.sys.command(program)
+    for arg in args { std.sys.arg(mut command, arg) }
+    let _ = try { std.sys.Process.run(command)? } catch {
+        std.sys.IoError { .. } => fail .BadImage { detail: "$program could not start" }
+        std.sys.Nonzero { output } => fail .BadImage { detail: "$program: ${output.stderr.trim()}" }
     }
 }
 
-/// Puts the downloaded file in place of the running program, which keeps running until it exits.
+/// Deletes the file or folder `path` if it can. It may be missing or still in use, and then the next `check` tries again.
+priv fn discard(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove_tree(path)
+}
+
+/// Deletes what `download` and `install` left next to `target`, once the processes that ran them have ended.
+priv fn clean(target: str) needs { std.sys.Fs, std.sys.Process } {
+    // std.path expects / everywhere unless it's told which system this is.
+    let system = std.path.host_flavor()
+    let folder = std.path.parent_in(system, target) ?? return
+    let name = std.path.file_name_in(system, target) ?? return
+    let start = "$name."
+    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if !entry.name.starts_with(start) { continue }
+        let rest = entry.name[start.len()..].clone()
+        let dot = rest.find(".") ?? continue
+        let kind = rest[dot + 1..].clone()
+        if kind != "new" && kind != "dmg" && kind != "mount" { continue }
+        let pid = try { std.num.parse_u64(rest[0..dot].clone())? } catch {
+            std.Malformed { .. } | std.Overflow { .. } => continue
+        }
+        let ended = try { std.sys.Process.kill(pid, 0)?; false } catch { e => e.code == std.os.ESRCH }
+        if ended { discard("$target.$rest") }
+    }
+}
+
+/// Puts the downloaded version in place of the running program, which keeps running until it exits.
 pub fn install(file: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
-    replace(self_path()?, file)?
+    let exe = self_path()?
+    let target = installed(exe)
+    if std.os.target() is .Windows { return replace(exe, file)? }
+    try {
+        // Neither step can stop halfway. The .app that was running moves to `file`, for a later `check` to delete.
+        if target != exe { std.sys.Fs.exchange(file, target)? } else { std.sys.Fs.rename(file, exe)? }
+    } catch { std.sys.IoError { .. } => fail .NotInstalled }
 }
 
 /// Windows can't overwrite a running program, but it can rename one.
@@ -195,7 +296,7 @@ priv fn replace(exe: str, file: str) needs { std.sys.Fs } fails { Error } {
 }
 
 /// Starts the installed version with the same arguments. Exit right after, so only one copy runs.
-pub fn restart() needs { std.sys.Env, std.sys.Process } fails { Error } {
+pub fn restart() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
     let command = std.sys.command(self_path()?)
     for arg in std.os.args() { std.sys.arg(mut command, arg) }
     command.stdout = .Null

@@ -31,14 +31,15 @@ test "leftovers are deleted, and nothing else" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         // In this layer no other process is running.
         std.sys.Fs.make_dir_all("/bin")?
-        for file in ["app.exe", "app.exe.old", "app.exe.42.new", "app.exe.new", "app.exe.x.new", "other.exe.42.new", "app.exe.42.txt"] {
+        for file in ["app", "app.42.new", "app.42.dmg", "app.new", "app.x.new", "other.42.new", "app.42.txt", "app.7.new/Contents/MacOS/app"] {
+            std.sys.Fs.make_dir_all(std.path.parent("/bin/$file")?)?
             std.sys.write_text("/bin/$file", "")?
         }
-        clean("/bin/app.exe")
+        clean("/bin/app")
         let left: Vec<str> = []
         for entry in std.sys.Fs.list("/bin")? { left.push(entry.name.clone()) }
         left.sort()
-        assert left == ["app.exe", "app.exe.42.txt", "app.exe.new", "app.exe.x.new", "other.exe.42.new"]
+        assert left == ["app", "app.42.txt", "app.new", "app.x.new", "other.42.new"]
     }
 }
 
@@ -51,5 +52,12 @@ test "a failed replacement puts the program back" {
         replace("/app.exe", "/app.exe.new")?
         assert std.sys.Fs.read_text("/app.exe")? == "new"
         assert std.sys.Fs.read_text("/app.exe.old")? == "old"
+    }
+}
+
+test "a program knows which app it's in" {
+    assert bundle("/Applications/My App.app/Contents/MacOS/myapp") == .Some("/Applications/My App.app")
+    for path in ["/usr/local/bin/myapp", "/Applications/My App.app/myapp", "/x.app/Contents/MacOS/more/myapp", "myapp"] {
+        assert bundle(path) is .None
     }
 }

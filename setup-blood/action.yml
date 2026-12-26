@@ -1,5 +1,5 @@
 name: Set up Blood
-description: Installs a Blood release on a Windows runner, which already has Clang and Visual Studio
+description: Installs a Blood release on a GitHub-hosted Windows, Linux or macOS runner, which already has Clang
 inputs:
   version:
     description: Such as 0.0.23
@@ -7,21 +7,25 @@ inputs:
 runs:
   using: composite
   steps:
-    - shell: pwsh
+    - shell: bash
       env:
         VERSION: ${{ inputs.version }}
       run: |
-        $ErrorActionPreference = 'Stop'
-        if (-not $IsWindows) { throw 'setup-blood only supports Windows runners' }
-        $file = "blood-$env:VERSION-windows-x86_64.zip"
-        $from = "https://github.com/anomalyco/blood/releases/download/v$env:VERSION"
-        $dir = Join-Path $env:RUNNER_TEMP "blood-$env:VERSION"
-        New-Item -ItemType Directory $dir | Out-Null
-        Invoke-WebRequest "$from/$file" -OutFile "$dir/$file"
-        Invoke-WebRequest "$from/SHA256SUMS.txt" -OutFile "$dir/SHA256SUMS.txt"
-        $hash = (Get-FileHash "$dir/$file" -Algorithm SHA256).Hash
-        if (-not (Select-String -Path "$dir/SHA256SUMS.txt" -Pattern "^$hash [ *]$([regex]::Escape($file))$")) { throw "$file does not match its checksum" }
-        Expand-Archive "$dir/$file" $dir
-        "$dir/bin" | Out-File $env:GITHUB_PATH -Append
-        & "$dir/bin/blood.exe" --version
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        case $RUNNER_OS-$RUNNER_ARCH in
+          Windows-X64) file=blood-$VERSION-windows-x86_64.zip ;;
+          Linux-X64) file=blood-$VERSION-linux-x86_64.tar.gz ;;
+          Linux-ARM64) file=blood-$VERSION-linux-arm64.tar.gz ;;
+          macOS-ARM64) file=blood-$VERSION-macos-arm64.tar.gz ;;
+          *) echo "::error::Blood has no release for $RUNNER_OS $RUNNER_ARCH"; exit 1 ;;
+        esac
+        mkdir "$RUNNER_TEMP/blood-$VERSION"
+        cd "$RUNNER_TEMP/blood-$VERSION"
+        from=https://github.com/anomalyco/blood/releases/download/v$VERSION
+        curl -fsSL --retry 3 -O "$from/$file" -O "$from/SHA256SUMS.txt"
+        grep -E "^[0-9a-f]{64} [ *]$file"$'\r?$' SHA256SUMS.txt | tr -d '\r' | shasum -a 256 -c -
+        case $file in
+          *.zip) unzip -q "$file"; bin=$(cygpath -w "$PWD/bin") ;;
+          *) tar -xzf "$file"; bin=$PWD ;;
+        esac
+        echo "$bin" >> "$GITHUB_PATH"
+        PATH="$PWD/bin:$PWD:$PATH" blood --version
