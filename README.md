@@ -12,7 +12,7 @@ Windows x64 works today, for apps that are a single `.exe` in a public repositor
 ## Update from your app
 
 ```sh
-blood pkg add github:Yoggan/aorta@COMMIT --path aorta --caps Env,Fs,Process
+blood pkg add github:Yoggan/aorta --tag v0.1.0 --path aorta --caps Env,Fs,Process
 ```
 
 ```blood
