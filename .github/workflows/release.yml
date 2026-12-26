@@ -8,10 +8,17 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: windows-2025
+    strategy:
+      matrix:
+        include:
+          - { os: windows-2025, name: windows-x64, file: windows-x64.exe }
+          - { os: ubuntu-24.04, name: linux-x64, file: linux-x64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64, file: linux-arm64 }
+          - { os: macos-15, name: macos-arm64, file: macos-arm64 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      BLOOD_CPU: x86-64
+      BLOOD_CPU: generic
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,11 +26,11 @@ jobs:
       - uses: ./setup-blood
         with:
           version: 0.0.23
-      - run: blood build demo.main -o demo.exe
+      - run: blood build demo.main -o ${{ matrix.file }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-x64
-          path: demo.exe
+          name: ${{ matrix.name }}
+          path: ${{ matrix.file }}
           if-no-files-found: error
   publish:
     needs: build

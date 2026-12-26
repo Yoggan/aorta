@@ -1,5 +1,6 @@
-# Publishes an app's build for Aorta to find. A v1.2.3 tag makes a release; anything else replaces the nightly prerelease.
-# The calling workflow uploads its program first, as the only file of an artifact named windows-x64.
+# Publishes an app's builds for Aorta to find. A v1.2.3 tag makes a release; anything else replaces the nightly prerelease.
+# The calling workflow uploads them first, in artifacts named after their system, such as linux-x64. The files must be named
+# windows-x64.exe, linux-x64, linux-arm64 or macos-arm64, or macos-arm64.dmg for a .app.
 name: Publish
 on:
   workflow_call:
@@ -29,7 +30,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-x64
+          pattern: '*-*64'
+          merge-multiple: true
           path: build
       - shell: bash
         env:
@@ -50,9 +52,15 @@ jobs:
 
           shopt -s nullglob
           files=(build/*)
-          [ ${#files[@]} -eq 1 ] || { echo "::error::Expected one file in the windows-x64 artifact, found ${#files[@]}"; exit 1; }
+          [ ${#files[@]} -gt 0 ] || { echo "::error::Found no artifact such as linux-x64"; exit 1; }
           mkdir dist
-          mv "${files[0]}" "dist/$NAME-$tag-windows-x64.exe"
+          for file in "${files[@]}"; do
+            system=${file#build/}
+            case $system in
+              windows-x64.exe | linux-x64 | linux-arm64 | macos-arm64 | macos-arm64.dmg) mv "$file" "dist/$NAME-$tag-$system" ;;
+              *) echo "::error::Aorta does not look for $system. See the names in publish.yml"; exit 1 ;;
+            esac
+          done
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
 
           if [ "$tag" = nightly ]; then
