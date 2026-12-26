@@ -1,5 +1,7 @@
 # Aorta
 
+[![CI](https://github.com/Yoggan/aorta/actions/workflows/ci.yml/badge.svg)](https://github.com/Yoggan/aorta/actions/workflows/ci.yml)
+
 Self-updating [Blood](https://github.com/anomalyco/blood) apps, from GitHub releases.
 
 - **The library** finds a newer release, downloads it, checks it and swaps it in.
@@ -31,7 +33,7 @@ if aorta.check(app)? is .Some(release) {
 | `install` | Swaps it in. The new version runs from the next start |
 | `restart` | Starts the new version now, with the same arguments |
 
-`check` and `download` wait for the network, so call them off your UI thread. Aorta shows nothing itself: when to check and what to tell the user is up to you. See [the demo](demo/main.blood).
+`check` and `download` wait for the network, so call them off your UI thread. After `install`, stop checking until the new version starts. If several copies of your app update at once, one succeeds and the others get `NotInstalled`. Aorta shows nothing itself: when to check and what to tell the user is up to you. See [the demo](demo/main.blood).
 
 It runs the `curl.exe` that comes with Windows and needs no C code.
 
@@ -53,13 +55,13 @@ jobs:
     env:
       BLOOD_CPU: x86-64 # also run on PCs without AVX2
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: Yoggan/aorta/setup-blood@v1
         with:
           version: 0.0.23
       - run: blood test
       - run: blood build -o myapp.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: myapp.exe
@@ -83,6 +85,10 @@ Downloads use HTTPS, and the checksum catches damaged files. The checksum sits i
 ## Test
 
 ```sh
-blood check && blood test
+blood check && blood lint && blood test
 node tests/update.mjs # builds two versions of the demo and updates one to the other
 ```
+
+## License
+
+[MIT](LICENSE)

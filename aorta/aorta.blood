@@ -39,6 +39,7 @@ pub enum Error {
     NotRestarted
 }
 
+@derive(Copy)
 priv struct Version {
     major: u64
     minor: u64
@@ -107,6 +108,11 @@ priv fn curl(args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { 
     output.stdout.trim()
 }
 
+/// Where `url` leads, or "" if it doesn't redirect.
+priv fn redirect(url: str) -> str needs { std.sys.Env, std.sys.Process } fails { Error } {
+    curl(["-o", "NUL", "-w", "%{redirect_url}", url.clone()])?
+}
+
 priv fn self_path() -> str needs { std.sys.Process } fails { Error } {
     try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => fail .Unsupported }
 }
@@ -115,16 +121,17 @@ priv fn self_path() -> str needs { std.sys.Process } fails { Error } {
 pub fn check(app: App) -> Option<Release> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
     // shortcut: Windows x64 only; Linux needs the file made executable and macOS needs its .dmg opened.
     if !(std.os.target() is .Windows) { fail .Unsupported }
-    let old = "${self_path()?}.old"
-    let _ = try std.sys.Fs.remove(old)
+    clean(self_path()?)
 
     // Unlike GitHub's API, this redirect has no hourly limit. Without a stable release it leads to /releases.
-    let page = curl(["-o", "NUL", "-w", "%{redirect_url}", "${app.origin}/${app.repo}/releases/latest"])?
+    let page = redirect("${app.origin}/${app.repo}/releases/latest")?
+    // A renamed repository first leads to the same page under its new name.
+    if page.ends_with("/releases/latest") { page = redirect(page)? }
     let at = page.find("/releases/tag/") ?? return .None
     let tag = page[at + 14..].clone()
     if !newer(tag, app.version)? { return .None }
 
-    let folder = "${app.origin}/${app.repo}/releases/download/$tag"
+    let folder = "${page[0..at]}/releases/download/$tag"
     let file = "${app.name}-$tag-windows-x64.exe"
     let sums = curl(["-L", "$folder/SHA256SUMS.txt"])?
     let sha256 = checksum(sums, file) ?? fail .NoBuild { file }
@@ -134,7 +141,8 @@ pub fn check(app: App) -> Option<Release> needs { std.sys.Env, std.sys.Fs, std.s
 
 /// Downloads the release next to the running program and checks it. Returns the new file, for `install`.
 pub fn download(release: Release) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
-    let file = "${self_path()?}.new"
+    // Each process has its own file, since several copies of the program can update at once.
+    let file = "${self_path()?}.${std.sys.Process.pid()}.new"
     try { std.sys.Fs.write(file, [])? } catch { std.sys.IoError { .. } => fail .NotWritable { path: file } }
     errdefer discard(file)
     let _ = curl(["-L", "-o", file.clone(), release.url.clone()])?
@@ -143,8 +151,30 @@ pub fn download(release: Release) -> str needs { std.sys.Env, std.sys.Fs, std.sy
     file
 }
 
+/// Deletes `file` if it can. It may be missing or still in use, and then the next `check` tries again.
 priv fn discard(file: str) needs { std.sys.Fs } {
     let _ = try std.sys.Fs.remove(file)
+}
+
+/// Deletes the version `exe` replaced, and the downloads of processes that ended before installing them.
+priv fn clean(exe: str) needs { std.sys.Fs, std.sys.Process } {
+    discard("$exe.old")
+    // std.path expects / everywhere unless it's told which system this is.
+    let system = std.path.host_flavor()
+    let folder = std.path.parent_in(system, exe) ?? return
+    let name = std.path.file_name_in(system, exe) ?? return
+    let start = "$name."
+    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if !entry.name.starts_with(start) || !entry.name.ends_with(".new") { continue }
+        if entry.name.len() < start.len() + 5 { continue }
+        let digits = entry.name[start.len()..entry.name.len() - 4].clone()
+        let pid = try { std.num.parse_u64(digits)? } catch {
+            std.Malformed { .. } | std.Overflow { .. } => continue
+        }
+        let ended = try { std.sys.Process.kill(pid, 0)?; false } catch { e => e.code == std.os.ESRCH }
+        if ended { discard("$exe.$digits.new") }
+    }
 }
 
 /// Puts the downloaded file in place of the running program, which keeps running until it exits.

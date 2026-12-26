@@ -1,0 +1,35 @@
+# Publishes the demo with this repository's own publish.yml, which is how that workflow gets tested.
+name: Release
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*'] # not v1, which only says where the current workflows are
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: x86-64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./setup-blood
+        with:
+          version: 0.0.23
+      - run: blood build demo.main -o demo.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: demo.exe
+          if-no-files-found: error
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      name: demo
+      version-file: demo/main.blood
