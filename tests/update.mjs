@@ -22,8 +22,8 @@ async function build(version) {
   const text = fs.readFileSync(main, 'utf8')
   assert.match(text, /VERSION: str = "[^"]*"/)
   fs.writeFileSync(main, text.replace(/VERSION: str = "[^"]*"/, `VERSION: str = "${version}"`))
-  await run('blood', ['build', 'demo.main', '-o', program], { cwd: source })
-  return fs.readFileSync(path.join(source, program))
+  await run('blood', ['build', 'demo.main', '-o', 'built.exe'], { cwd: source })
+  return fs.readFileSync(path.join(source, 'built.exe'))
 }
 
 // Puts a program in Demo.app and returns its folder and a .dmg of it.
