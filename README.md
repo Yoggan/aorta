@@ -93,7 +93,7 @@ jobs:
 - **Push to `main`** to replace the `nightly` prerelease. Apps never update to it.
 - **Push a tag** such as `v0.3.0` to publish a release. Change `VERSION` first: a tag that doesn't match it is refused.
 
-Keep the file names as they are: they tell Aorta which system each build is for.
+Keep the file names as they are: they tell Aorta which system each build is for. Browsers don't keep a program's permission to run, so people who download a Linux build run `chmod +x` on it once. Updates keep it.
 
 ### A Mac app
 
