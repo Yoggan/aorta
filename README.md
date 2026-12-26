@@ -74,6 +74,7 @@ jobs:
       - uses: Yoggan/aorta/setup-blood@v2
         with:
           version: 0.0.23
+      - run: blood pkg fetch
       - run: blood test
       - run: blood build -o ${{ matrix.file }}
       - uses: actions/upload-artifact@v7
